@@ -1,0 +1,150 @@
+WITH
+  --CTE for information on created accounts broken down by fields 1-5
+  account_info AS (
+  SELECT
+    date,
+    country,
+    send_interval,
+    is_verified,
+    is_unsubscribed,
+    COUNT(ac.id) AS account_cnt
+  FROM
+    `DA.account` ac
+  JOIN
+    `DA.account_session` acs
+  ON
+    ac.id = acs.account_id
+  JOIN
+    `DA.session` s
+  ON
+    acs.ga_session_id = s.ga_session_id
+  JOIN
+    `DA.session_params` sp
+  ON
+    s.ga_session_id = sp.ga_session_id
+  GROUP BY
+    1,
+    2,
+    3,
+    4,
+    5 ),
+  --CTE for information on sent emails, opened emails,
+  --emails where there were clicks broken down by fields 1-5:
+  email_metrics AS (
+  SELECT
+    DATE_ADD(s.date, INTERVAL es.sent_date DAY) AS date,
+    country,
+    send_interval,
+    is_verified,
+    is_unsubscribed,
+    COUNT(DISTINCT es.id_message) AS sent_msg,
+    COUNT(DISTINCT eo.id_message) AS open_msg,
+    COUNT(DISTINCT ev.id_message) AS visit_msg
+  FROM
+    `DA.email_sent` es
+  LEFT JOIN
+    `DA.email_open` eo
+  ON
+    es.id_message = eo.id_message
+  LEFT JOIN
+    `DA.email_visit` ev
+  ON
+    es.id_message = ev.id_message
+  LEFT JOIN
+    `DA.account` ac
+  ON
+    eo.id_account = ac.id
+  LEFT JOIN
+    `DA.account_session` acs
+  ON
+    ac.id = acs.account_id
+  LEFT JOIN
+    `DA.session` s
+  ON
+    acs.ga_session_id = s.ga_session_id
+  LEFT JOIN
+    `DA.session_params` sp
+  ON
+    s.ga_session_id = sp.ga_session_id
+  GROUP BY
+    1,
+    2,
+    3,
+    4,
+    5 ),
+  united_data AS ( --combining data on created accounts and email metrics
+  SELECT
+    date,
+    country,
+    send_interval,
+    is_verified,
+    is_unsubscribed,
+    account_cnt,
+    0 AS sent_msg,
+    0 AS open_msg,
+    0 AS visit_msg
+  FROM
+    account_info
+  UNION ALL
+  SELECT
+    date,
+    country,
+    send_interval,
+    is_verified,
+    is_unsubscribed,
+    0 AS account_cnt,
+    sent_msg,
+    open_msg,
+    visit_msg
+  FROM
+    email_metrics ),
+  final AS ( --aggregation of combined data by fields 1-5
+  SELECT
+    date,
+    country,
+    send_interval,
+    is_verified,
+    is_unsubscribed,
+    SUM(account_cnt) AS account_cnt,
+    SUM(sent_msg) AS sent_msg,
+    SUM(open_msg) AS open_msg,
+    SUM(visit_msg) AS visit_msg
+  FROM
+    united_data
+    WHERE date IS NOT NULL AND country IS NOT NULL
+  GROUP BY
+    1,
+    2,
+    3,
+    4,
+    5 )
+
+
+SELECT --data filtering (top 10 countries by number of accounts created and top 10 by number of emails sent)
+  *
+FROM (
+  SELECT
+    *,
+    --ranking of countries by number of accounts created and number of emails sent
+    DENSE_RANK() OVER (ORDER BY total_country_account_cnt DESC) AS rank_total_country_account_cnt,
+    DENSE_RANK() OVER (ORDER BY total_country_sent_cnt DESC) AS rank_total_country_sent_cnt
+  FROM (
+    SELECT
+      date,
+      country,
+      send_interval,
+      is_verified,
+      is_unsubscribed,
+      account_cnt,
+      sent_msg,
+      open_msg,
+      visit_msg,
+      --total number of accounts created and emails sent per country
+      SUM(account_cnt) OVER (PARTITION BY country) AS total_country_account_cnt,
+      SUM(sent_msg) OVER (PARTITION BY country) AS total_country_sent_cnt
+    FROM
+      final ) )
+WHERE
+  rank_total_country_account_cnt <= 10
+  OR rank_total_country_sent_cnt <= 10
+ORDER BY date, country
